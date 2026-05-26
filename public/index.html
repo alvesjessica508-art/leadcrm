@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LeadCRM</title>
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #07080C; color: #E8EAF0; font-family: 'IBM Plex Sans', system-ui, sans-serif; }
+    ::-webkit-scrollbar { width: 5px; } ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #1E2130; border-radius: 3px; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+    @keyframes spin  { to { transform: rotate(360deg); } }
+    @keyframes fadeIn { from{opacity:0;transform:translateY(12px)} to{opacity:1;transform:translateY(0)} }
+    select option { background: #0E1018; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback } = React;
+
+const PORT     = 3002;
+const API_BASE = `http://localhost:${PORT}/api`;
+
+// token no localStorage
+const getToken  = () => localStorage.getItem("crm_token");
+const setToken  = t  => t ? localStorage.setItem("crm_token", t) : localStorage.removeItem("crm_token");
+
+const api = {
+  get:   url        => fetch(API_BASE+url, { headers: authHeader() }).then(r => r.ok ? r.json() : Promise.reject(r.status)),
+  post:  (url,body) => fetch(API_BASE+url, { method:"POST",  headers:{...authHeader(),"Content-Type":"application/json"}, body:JSON.stringify(body) }).then(r => r.ok ? r.json() : r.json().then(e => Promise.reject(e.error||"Erro"))),
+  put:   (url,body) => fetch(API_BASE+url, { method:"PUT",   headers:{...authHeader(),"Content-Type":"application/json"}, body:JSON.stringify(body) }).then(r => r.ok ? r.json() : Promise.reject("Erro")),
+  patch: url        => fetch(API_BASE+url, { method:"PATCH", headers: authHeader() }).then(r => r.ok ? r.json() : Promise.reject("Erro")),
+  del:   url        => fetch(API_BASE+url, { method:"DELETE",headers: authHeader() }),
+};
+
+function authHeader() {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+}
+
+// ── Tokens de design ─────────────────────────────────────
+const C = {
+  bg:"#07080C", surface:"#0E1018", surfaceHigh:"#151820",
+  border:"#1E2130", borderLight:"#252838",
+  text:"#E8EAF0", muted:"#5A6080", dim:"#3A3F55",
+  hot:"#FF4757", warm:"#FFA502", cold:"#576574",
+  accent:"#3D5AFE", accentSoft:"#3D5AFE22",
+  green:"#2ED573", red:"#FF4757",
+};
+const TEMP         = { HOT:{color:C.hot,bg:"#FF475712"}, WARM:{color:C.warm,bg:"#FFA50212"}, COLD:{color:C.cold,bg:"#57657412"} };
+const STATUS_COLOR = { NOVO:"#3D5AFE", CONTACTADO:"#A78BFA", QUALIFICADO:C.warm, PROPOSTA:"#FF6B35", GANHO:C.green, PERDIDO:"#576574" };
+const STATUS_LABEL = { NOVO:"Novo", CONTACTADO:"Contactado", QUALIFICADO:"Qualificado", PROPOSTA:"Proposta", GANHO:"Ganho", PERDIDO:"Perdido" };
+const TYPE_ICON    = { EMAIL:"✉", LIGACAO:"☎", REUNIAO:"◆", WHATSAPP:"◉", OUTRO:"○" };
+
+const fmtDate = s => s ? new Date(s).toLocaleDateString("pt-BR") : "—";
+const fmtDT   = s => s ? new Date(s).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}) : "—";
+const overdue = s => new Date(s) < new Date();
+
+// ── Átomos ───────────────────────────────────────────────
+const Badge = ({temp}) => { const t=TEMP[temp]||TEMP.COLD; return <span style={{display:"inline-flex",alignItems:"center",gap:5,background:t.bg,border:`1px solid ${t.color}44`,borderRadius:6,padding:"2px 9px",fontFamily:"monospace",fontSize:11,fontWeight:700,letterSpacing:1.5,color:t.color}}><span style={{width:6,height:6,borderRadius:"50%",background:t.color,animation:temp==="HOT"?"pulse 1.5s infinite":"none"}}/>{temp}</span>; };
+const Chip  = ({status}) => <span style={{display:"inline-block",padding:"2px 10px",borderRadius:20,fontSize:11,fontWeight:600,background:(STATUS_COLOR[status]||"#666")+"22",color:STATUS_COLOR[status]||"#666",border:`1px solid ${(STATUS_COLOR[status]||"#666")}44`}}>{STATUS_LABEL[status]||status}</span>;
+const ScoreBar = ({score}) => { const col=score>=70?C.hot:score>=40?C.warm:C.cold; return <div style={{display:"flex",alignItems:"center",gap:8}}><div style={{flex:1,height:5,background:C.border,borderRadius:3}}><div style={{width:`${score}%`,height:"100%",background:col,borderRadius:3,transition:"width .6s"}}/></div><span style={{fontFamily:"monospace",fontSize:12,color:col,minWidth:28}}>{score}</span></div>; };
+const Card  = ({children,style}) => <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:16,...style}}>{children}</div>;
+
+const Inp = ({label,...p}) => <label style={{display:"flex",flexDirection:"column",gap:5}}>
+  <span style={{fontSize:11,color:C.muted,letterSpacing:1,textTransform:"uppercase"}}>{label}</span>
+  <input {...p} style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 12px",color:C.text,fontSize:13,outline:"none",fontFamily:"inherit",...p.style}}
+    onFocus={e=>e.target.style.borderColor=C.accent} onBlur={e=>e.target.style.borderColor=C.border}/>
+</label>;
+
+const Sel = ({label,children,...p}) => <label style={{display:"flex",flexDirection:"column",gap:5}}>
+  <span style={{fontSize:11,color:C.muted,letterSpacing:1,textTransform:"uppercase"}}>{label}</span>
+  <select {...p} style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:"9px 12px",color:C.text,fontSize:13,outline:"none",fontFamily:"inherit"}}>{children}</select>
+</label>;
+
+const Btn = ({children,variant="primary",...p}) => {
+  const s={primary:{background:C.accent,color:"#fff",border:"none"},ghost:{background:"transparent",color:C.muted,border:`1px solid ${C.border}`},danger:{background:"#FF475718",color:C.red,border:`1px solid ${C.red}44`}};
+  return <button {...p} style={{...s[variant],borderRadius:9,padding:"9px 18px",fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit",...p.style}} onMouseEnter={e=>e.currentTarget.style.opacity=".75"} onMouseLeave={e=>e.currentTarget.style.opacity="1"}>{children}</button>;
+};
+
+const Modal = ({title,onClose,children}) => <div style={{position:"fixed",inset:0,zIndex:100,background:"#00000099",backdropFilter:"blur(4px)",display:"flex",alignItems:"center",justifyContent:"center",padding:20}} onClick={onClose}>
+  <div style={{background:C.surface,border:`1px solid ${C.borderLight}`,borderRadius:20,padding:"28px 32px",width:"100%",maxWidth:520,maxHeight:"85vh",overflowY:"auto",animation:"fadeIn .2s"}} onClick={e=>e.stopPropagation()}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:24}}>
+      <h2 style={{margin:0,fontSize:18,fontWeight:700,color:C.text}}>{title}</h2>
+      <button onClick={onClose} style={{background:"none",border:"none",color:C.muted,fontSize:20,cursor:"pointer"}}>✕</button>
+    </div>
+    {children}
+  </div>
+</div>;
+
+// ── Gráficos CSS ─────────────────────────────────────────
+const BarChartCSS = ({data}) => {
+  const max = Math.max(...data.map(d=>d.value),1);
+  return <div style={{display:"flex",alignItems:"flex-end",gap:8,height:150,padding:"0 4px"}}>
+    {data.map((d,i)=><div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:6,height:"100%",justifyContent:"flex-end"}}>
+      <span style={{fontSize:11,color:C.muted,fontFamily:"monospace"}}>{d.value}</span>
+      <div style={{width:"100%",background:d.color||C.accent,borderRadius:"4px 4px 0 0",height:`${(d.value/max)*110}px`,minHeight:d.value>0?4:0,transition:"height .6s"}}/>
+      <span style={{fontSize:10,color:C.muted,textAlign:"center",lineHeight:1.2}}>{d.name}</span>
+    </div>)}
+  </div>;
+};
+
+const PieChartCSS = ({data}) => {
+  const total=data.reduce((s,d)=>s+d.value,0)||1; let cum=0;
+  const segs=data.map(d=>{const s=cum;cum+=d.value/total;return{...d,start:s,pct:d.value/total};});
+  const arc=(start,pct)=>{const r=55,cx=65,cy=65,a1=start*2*Math.PI-Math.PI/2,a2=(start+pct)*2*Math.PI-Math.PI/2,x1=cx+r*Math.cos(a1),y1=cy+r*Math.sin(a1),x2=cx+r*Math.cos(a2),y2=cy+r*Math.sin(a2);return `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${pct>.5?1:0} 1 ${x2} ${y2} Z`;};
+  return <div style={{display:"flex",flexDirection:"column",alignItems:"center",gap:10}}>
+    <svg width="130" height="130" viewBox="0 0 130 130"><circle cx="65" cy="65" r="55" fill={C.border}/>{segs.filter(s=>s.pct>0).map((s,i)=><path key={i} d={arc(s.start,s.pct)} fill={s.color}/>)}<circle cx="65" cy="65" r="30" fill={C.surface}/></svg>
+    <div style={{display:"flex",flexWrap:"wrap",gap:6,justifyContent:"center"}}>{data.map((d,i)=><span key={i} style={{fontSize:10,color:d.color,display:"flex",alignItems:"center",gap:4}}><span style={{width:6,height:6,borderRadius:"50%",background:d.color,display:"inline-block"}}/>{d.name}({d.value})</span>)}</div>
+  </div>;
+};
+
+// ── Login ────────────────────────────────────────────────
+const Login = ({onLogin}) => {
+  const [form,setF]   = useState({email:"",password:""});
+  const [err,setErr]  = useState("");
+  const [load,setLoad]= useState(false);
+  const set = k => e => setF(p=>({...p,[k]:e.target.value}));
+
+  const submit = async () => {
+    if(!form.email||!form.password){setErr("Preencha email e senha");return;}
+    setLoad(true); setErr("");
+    try {
+      const data = await api.post("/auth/login", form);
+      setToken(data.token);
+      onLogin(data.user);
+    } catch(e) { setErr(typeof e==="string"?e:"Email ou senha incorretos"); }
+    setLoad(false);
+  };
+
+  return <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+    <div style={{width:"100%",maxWidth:400,animation:"fadeIn .3s"}}>
+      <div style={{textAlign:"center",marginBottom:36}}>
+        <div style={{fontFamily:"monospace",fontSize:28,fontWeight:800,letterSpacing:-1}}>LEAD<span style={{color:C.warm}}>CRM</span></div>
+        <div style={{fontSize:12,color:C.dim,letterSpacing:2,marginTop:4}}>SISTEMA DE SCORE DE LEADS</div>
+      </div>
+      <Card style={{padding:"32px"}}>
+        <div style={{display:"flex",flexDirection:"column",gap:16}}>
+          <Inp label="Email" type="email" value={form.email} onChange={set("email")} placeholder="seu@email.com"
+            onKeyDown={e=>e.key==="Enter"&&submit()}/>
+          <Inp label="Senha" type="password" value={form.password} onChange={set("password")} placeholder="••••••••"
+            onKeyDown={e=>e.key==="Enter"&&submit()}/>
+          {err&&<div style={{background:"#FF475718",border:`1px solid ${C.red}44`,borderRadius:8,padding:"9px 12px",fontSize:13,color:C.red}}>{err}</div>}
+          <Btn onClick={submit} style={{width:"100%",padding:"12px",marginTop:4}} disabled={load}>
+            {load?"Entrando...":"Entrar"}
+          </Btn>
+        </div>
+      </Card>
+      <div style={{marginTop:20,background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,padding:"14px 18px"}}>
+        <div style={{fontSize:11,color:C.muted,letterSpacing:1,textTransform:"uppercase",marginBottom:10}}>Usuários de teste</div>
+        {[["admin@leadcrm.com","admin123","Admin"],["joao@leadcrm.com","joao123","Vendedor"],["maria@leadcrm.com","maria123","SDR"]].map(([e,p,r])=>
+          <div key={e} style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6,cursor:"pointer",padding:"4px 0"}}
+            onClick={()=>setF({email:e,password:p})}>
+            <div>
+              <span style={{fontSize:12,color:C.text}}>{e}</span>
+              <span style={{fontSize:11,color:C.muted,marginLeft:8}}>/ {p}</span>
+            </div>
+            <span style={{fontSize:10,background:C.accentSoft,color:C.accent,padding:"2px 8px",borderRadius:4}}>{r}</span>
+          </div>
+        )}
+        <div style={{fontSize:11,color:C.dim,marginTop:6}}>Clique para preencher automaticamente</div>
+      </div>
+    </div>
+  </div>;
+};
+
+// ── Formulários ──────────────────────────────────────────
+const LeadForm = ({initial,onSave,onClose}) => {
+  const [f,setF]=useState(initial||{name:"",email:"",phone:"",company:"",position:"",companySize:"SMB",source:"OUTRO",status:"NOVO",notes:""});
+  const set=k=>e=>setF(p=>({...p,[k]:e.target.value}));
+  return <div style={{display:"grid",gap:14}}>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+      <Inp label="Nome *"   value={f.name}         onChange={set("name")}        placeholder="João Silva"/>
+      <Inp label="Email *"  value={f.email}        onChange={set("email")}       placeholder="joao@empresa.com" type="email"/>
+      <Inp label="Telefone" value={f.phone||""}    onChange={set("phone")}       placeholder="(11) 91234-5678"/>
+      <Inp label="Empresa"  value={f.company||""}  onChange={set("company")}     placeholder="TechCorp SA"/>
+      <Inp label="Cargo"    value={f.position||""} onChange={set("position")}    placeholder="CEO, Gerente..."/>
+      <Sel label="Porte"    value={f.companySize}  onChange={set("companySize")}>
+        <option value="MICRO">Micro (menos de 10)</option><option value="SMB">SMB (10-100)</option>
+        <option value="MID_MARKET">Mid-Market (100-1000)</option><option value="ENTERPRISE">Enterprise (+1000)</option>
+      </Sel>
+      <Sel label="Origem" value={f.source} onChange={set("source")}>{["WEBSITE","INDICACAO","LINKEDIN","EMAIL","OUTRO"].map(s=><option key={s}>{s}</option>)}</Sel>
+      <Sel label="Status" value={f.status} onChange={set("status")}>{Object.keys(STATUS_LABEL).map(s=><option key={s} value={s}>{STATUS_LABEL[s]}</option>)}</Sel>
+    </div>
+    <Inp label="Notas" value={f.notes||""} onChange={set("notes")} placeholder="Observações..."/>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:8}}>
+      <Btn variant="ghost" onClick={onClose}>Cancelar</Btn><Btn onClick={()=>onSave(f)}>Salvar Lead</Btn>
+    </div>
+  </div>;
+};
+
+const ContactForm = ({onSave,onClose}) => {
+  const [f,setF]=useState({type:"LIGACAO",summary:"",outcome:"NEUTRO"});
+  const set=k=>e=>setF(p=>({...p,[k]:e.target.value}));
+  return <div style={{display:"grid",gap:14}}>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+      <Sel label="Tipo" value={f.type} onChange={set("type")}>{["EMAIL","LIGACAO","REUNIAO","WHATSAPP","OUTRO"].map(t=><option key={t}>{t}</option>)}</Sel>
+      <Sel label="Resultado" value={f.outcome} onChange={set("outcome")}><option value="POSITIVO">Positivo</option><option value="NEUTRO">Neutro</option><option value="SEM_RESPOSTA">Sem Resposta</option><option value="NEGATIVO">Negativo</option></Sel>
+    </div>
+    <Inp label="Resumo *" value={f.summary} onChange={set("summary")} placeholder="O que foi discutido?"/>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="ghost" onClick={onClose}>Cancelar</Btn><Btn onClick={()=>onSave(f)}>Registrar</Btn></div>
+  </div>;
+};
+
+const FUForm = ({onSave,onClose}) => {
+  const [f,setF]=useState({dueDate:"",message:""});
+  const set=k=>e=>setF(p=>({...p,[k]:e.target.value}));
+  return <div style={{display:"grid",gap:14}}>
+    <Inp label="Data/Hora *" type="datetime-local" value={f.dueDate} onChange={set("dueDate")}/>
+    <Inp label="O que fazer?" value={f.message} onChange={set("message")} placeholder="Enviar proposta, ligar..."/>
+    <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="ghost" onClick={onClose}>Cancelar</Btn><Btn onClick={()=>onSave(f)}>Agendar</Btn></div>
+  </div>;
+};
+
+// ── Gerenciar Usuários (admin) ────────────────────────────
+const UsersPanel = ({onClose}) => {
+  const [users,setUsers]  = useState([]);
+  const [form,setForm]    = useState({name:"",email:"",password:"",role:"user"});
+  const [err,setErr]      = useState("");
+  const set=k=>e=>setForm(p=>({...p,[k]:e.target.value}));
+
+  useEffect(()=>{api.get("/users").then(setUsers);},[]);
+
+  const add = async () => {
+    setErr("");
+    try { const u=await api.post("/users",form); setUsers(p=>[...p,u]); setForm({name:"",email:"",password:"",role:"user"}); }
+    catch(e){ setErr(typeof e==="string"?e:"Erro ao criar usuário"); }
+  };
+  const remove = async id => {
+    if(!confirm("Remover usuário?")) return;
+    await api.del(`/users/${id}`); setUsers(p=>p.filter(u=>u.id!==id));
+  };
+
+  return <Modal title="Gerenciar Usuários" onClose={onClose}>
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+        <Inp label="Nome"  value={form.name}     onChange={set("name")}     placeholder="João Silva"/>
+        <Inp label="Email" value={form.email}    onChange={set("email")}    placeholder="joao@empresa.com"/>
+        <Inp label="Senha" value={form.password} onChange={set("password")} placeholder="senha123" type="password"/>
+        <Sel label="Perfil" value={form.role} onChange={set("role")}><option value="user">Vendedor</option><option value="admin">Admin</option></Sel>
+      </div>
+      {err&&<div style={{color:C.red,fontSize:12}}>{err}</div>}
+      <Btn onClick={add} style={{alignSelf:"flex-end",padding:"8px 16px",fontSize:12}}>+ Adicionar Usuário</Btn>
+      <div style={{borderTop:`1px solid ${C.border}`,paddingTop:14,display:"flex",flexDirection:"column",gap:8}}>
+        {users.map(u=><div key={u.id} style={{display:"flex",alignItems:"center",gap:10,background:C.bg,borderRadius:8,padding:"10px 14px"}}>
+          <div style={{flex:1}}>
+            <div style={{fontSize:13,color:C.text,fontWeight:600}}>{u.name}</div>
+            <div style={{fontSize:12,color:C.muted}}>{u.email}</div>
+          </div>
+          <span style={{fontSize:10,background:u.role==="admin"?C.accentSoft:"#2ED57318",color:u.role==="admin"?C.accent:C.green,padding:"2px 8px",borderRadius:4,fontWeight:600}}>{u.role==="admin"?"Admin":"Vendedor"}</span>
+          <button onClick={()=>remove(u.id)} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:16}} onMouseEnter={e=>e.target.style.color=C.red} onMouseLeave={e=>e.target.style.color=C.muted}>✕</button>
+        </div>)}
+      </div>
+    </div>
+  </Modal>;
+};
+
+// ── Dashboard ────────────────────────────────────────────
+const Dashboard = ({leads,followUps,onDone}) => {
+  const total=leads.length, ganhos=leads.filter(l=>l.status==="GANHO").length;
+  const conv=total?(ganhos/total*100).toFixed(1):0;
+  const avgSc=total?Math.round(leads.reduce((s,l)=>s+l.score,0)/total):0;
+  const pending=followUps.filter(f=>!f.done), vencidos=pending.filter(f=>overdue(f.dueDate));
+  const byStatus=Object.keys(STATUS_LABEL).map(k=>({name:STATUS_LABEL[k],value:leads.filter(l=>l.status===k).length,color:STATUS_COLOR[k]})).filter(d=>d.value>0);
+  const bySource=["WEBSITE","INDICACAO","LINKEDIN","EMAIL","OUTRO"].map(s=>({name:s,value:leads.filter(l=>l.source===s).length,color:C.accent})).filter(d=>d.value>0);
+  const byTemp=[{name:"HOT",value:leads.filter(l=>l.temperature==="HOT").length,color:C.hot},{name:"WARM",value:leads.filter(l=>l.temperature==="WARM").length,color:C.warm},{name:"COLD",value:leads.filter(l=>l.temperature==="COLD").length,color:C.cold}];
+  const KPI=({label,value,sub,color})=><Card style={{padding:"22px 24px"}}><div style={{fontSize:11,color:C.muted,letterSpacing:1,textTransform:"uppercase",marginBottom:8}}>{label}</div><div style={{fontSize:36,fontWeight:800,color,fontFamily:"monospace",lineHeight:1}}>{value}</div>{sub&&<div style={{fontSize:12,color:C.dim,marginTop:6}}>{sub}</div>}</Card>;
+
+  return <div style={{display:"flex",flexDirection:"column",gap:18}}>
+    {vencidos.length>0&&<div style={{background:"#FF475712",border:`1px solid ${C.red}44`,borderRadius:12,padding:"12px 18px",display:"flex",alignItems:"center",gap:10}}>
+      <span style={{fontSize:20}}>⚠</span>
+      <span style={{color:C.red,fontWeight:700}}>{vencidos.length} follow-up{vencidos.length>1?"s":""} vencido{vencidos.length>1?"s":""}!</span>
+      <span style={{color:C.muted,fontSize:13}}>{vencidos.map(f=>f.leadName).join(", ")}</span>
+    </div>}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:14}}>
+      <KPI label="Total de Leads"    value={total}          sub={`${ganhos} convertidos`}       color={C.accent}/>
+      <KPI label="Taxa Conversão"    value={`${conv}%`}     sub="leads → ganhos"                color={C.green}/>
+      <KPI label="Score Médio"       value={avgSc}          sub="de 100 pts"                    color={C.warm}/>
+      <KPI label="Alertas Pendentes" value={pending.length} sub={`${vencidos.length} vencidos`} color={vencidos.length>0?C.red:C.muted}/>
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"2fr 1fr 1fr",gap:14}}>
+      <Card style={{padding:"20px 24px"}}><div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:16}}>Leads por Origem</div><BarChartCSS data={bySource}/></Card>
+      <Card style={{padding:"20px 24px"}}><div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:12}}>Por Status</div><PieChartCSS data={byStatus}/></Card>
+      <Card style={{padding:"20px 24px"}}><div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:14}}>Temperatura</div>
+        {byTemp.map(d=><div key={d.name} style={{marginBottom:10}}>
+          <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{fontSize:12,color:d.color,fontFamily:"monospace",fontWeight:700}}>{d.name}</span><span style={{fontSize:12,color:C.muted}}>{d.value}</span></div>
+          <div style={{height:6,background:C.border,borderRadius:3}}><div style={{width:`${total?(d.value/total*100):0}%`,height:"100%",background:d.color,borderRadius:3}}/></div>
+        </div>)}
+      </Card>
+    </div>
+    <Card style={{padding:"20px 24px"}}>
+      <div style={{fontSize:13,fontWeight:600,color:C.text,marginBottom:14}}>Follow-ups Pendentes{pending.length>0&&<span style={{marginLeft:8,background:C.red+"22",color:C.red,borderRadius:20,padding:"1px 8px",fontSize:11}}>{pending.length}</span>}</div>
+      {pending.length===0?<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:16}}>Nenhum follow-up pendente ✓</div>
+        :pending.slice(0,5).map(fu=><div key={fu.id} style={{display:"flex",alignItems:"center",gap:12,background:overdue(fu.dueDate)?"#FF475708":C.bg,border:`1px solid ${overdue(fu.dueDate)?C.red+"44":C.border}`,borderRadius:10,padding:"10px 14px",marginBottom:8}}>
+          <div style={{flex:1}}><div style={{fontSize:13,color:C.text,fontWeight:500}}>{fu.leadName}</div><div style={{fontSize:12,color:C.muted}}>{fu.message}</div></div>
+          <span style={{fontSize:11,color:overdue(fu.dueDate)?C.red:C.muted,fontFamily:"monospace"}}>{overdue(fu.dueDate)?"⚠ ":""}{fmtDT(fu.dueDate)}</span>
+          <Btn variant="ghost" style={{padding:"4px 10px",fontSize:11}} onClick={()=>onDone(fu.id)}>Feito</Btn>
+        </div>)
+      }
+    </Card>
+  </div>;
+};
+
+// ── Leads List ───────────────────────────────────────────
+const LeadsList = ({leads,onAdd,onEdit,onDelete,onSelect}) => {
+  const [q,setQ]=useState(""), [fil,setFil]=useState("ALL");
+  const list=leads.filter(l=>fil==="ALL"||l.temperature===fil||l.status===fil).filter(l=>!q||[l.name,l.email,l.company].some(s=>s?.toLowerCase().includes(q.toLowerCase())));
+  return <div>
+    <div style={{display:"flex",gap:12,marginBottom:20,flexWrap:"wrap",alignItems:"center"}}>
+      <input placeholder="Buscar..." value={q} onChange={e=>setQ(e.target.value)} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:9,padding:"9px 14px",color:C.text,fontSize:13,flex:"1 1 180px",outline:"none",fontFamily:"inherit"}}/>
+      <select value={fil} onChange={e=>setFil(e.target.value)} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:9,padding:"9px 14px",color:C.text,fontSize:13,fontFamily:"inherit"}}>
+        <option value="ALL">Todos</option><option value="HOT">🔴 HOT</option><option value="WARM">🟠 WARM</option><option value="COLD">⚫ COLD</option>
+        {Object.keys(STATUS_LABEL).map(s=><option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
+      </select>
+      <Btn onClick={onAdd}>+ Novo Lead</Btn>
+    </div>
+    <Card>
+      <table style={{width:"100%",borderCollapse:"collapse"}}>
+        <thead><tr style={{borderBottom:`1px solid ${C.border}`}}>{["Lead","Empresa","Status","Score","Temp.","Criado",""].map(h=><th key={h} style={{padding:"12px 16px",textAlign:"left",fontSize:11,color:C.muted,fontWeight:600,letterSpacing:1,textTransform:"uppercase"}}>{h}</th>)}</tr></thead>
+        <tbody>
+          {list.map(l=><tr key={l.id} style={{borderBottom:`1px solid ${C.border}`,cursor:"pointer",transition:"background .15s"}} onMouseEnter={e=>e.currentTarget.style.background=C.surfaceHigh} onMouseLeave={e=>e.currentTarget.style.background="transparent"} onClick={()=>onSelect(l)}>
+            <td style={{padding:"13px 16px"}}><div style={{fontWeight:600,color:C.text,fontSize:14}}>{l.name}</div><div style={{fontSize:12,color:C.muted}}>{l.email}</div></td>
+            <td style={{padding:"13px 16px"}}><div style={{fontSize:13,color:C.text}}>{l.company||"—"}</div><div style={{fontSize:11,color:C.muted}}>{l.position||""}</div></td>
+            <td style={{padding:"13px 16px"}}><Chip status={l.status}/></td>
+            <td style={{padding:"13px 16px",minWidth:110}}><ScoreBar score={l.score}/></td>
+            <td style={{padding:"13px 16px"}}><Badge temp={l.temperature}/></td>
+            <td style={{padding:"13px 16px",fontSize:12,color:C.muted,fontFamily:"monospace"}}>{fmtDate(l.createdAt)}</td>
+            <td style={{padding:"13px 16px"}} onClick={e=>e.stopPropagation()}><div style={{display:"flex",gap:6}}>
+              <Btn variant="ghost" style={{padding:"4px 10px",fontSize:11}} onClick={()=>onEdit(l)}>Editar</Btn>
+              <Btn variant="danger" style={{padding:"4px 10px",fontSize:11}} onClick={()=>onDelete(l.id)}>Del</Btn>
+            </div></td>
+          </tr>)}
+        </tbody>
+      </table>
+      {list.length===0&&<div style={{textAlign:"center",padding:40,color:C.muted}}>Nenhum lead encontrado</div>}
+    </Card>
+  </div>;
+};
+
+// ── Lead Detail ───────────────────────────────────────────
+const LeadDetail = ({lead,contacts,followUps,onAddContact,onAddFU,onDone,onBack}) => {
+  const col=lead.score>=70?C.hot:lead.score>=40?C.warm:C.cold;
+  return <div>
+    <button onClick={onBack} style={{background:"none",border:"none",color:C.muted,cursor:"pointer",fontSize:13,marginBottom:18,display:"flex",alignItems:"center",gap:6}}>← Voltar</button>
+    <Card style={{padding:"24px 28px",marginBottom:16,display:"flex",alignItems:"flex-start",gap:24}}>
+      <div style={{width:52,height:52,borderRadius:"50%",background:C.accentSoft,border:`2px solid ${C.accent}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,color:C.accent,flexShrink:0}}>{lead.name[0]}</div>
+      <div style={{flex:1}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",marginBottom:6}}><h2 style={{margin:0,fontSize:20,fontWeight:700,color:C.text}}>{lead.name}</h2><Badge temp={lead.temperature}/><Chip status={lead.status}/></div>
+        <div style={{fontSize:13,color:C.muted}}>{lead.position}{lead.position&&lead.company?" · ":""}{lead.company}</div>
+        <div style={{fontSize:12,color:C.dim,marginTop:4}}>{lead.email}{lead.phone?` · ${lead.phone}`:""}</div>
+      </div>
+      <div style={{textAlign:"right"}}><div style={{fontFamily:"monospace",fontSize:40,fontWeight:800,color:col,lineHeight:1}}>{lead.score}</div><div style={{fontSize:11,color:C.muted}}>score</div></div>
+    </Card>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+      <Card style={{padding:"20px 24px"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}><span style={{fontSize:13,fontWeight:600,color:C.text}}>Histórico de Contatos</span><Btn style={{padding:"5px 12px",fontSize:12}} onClick={onAddContact}>+ Registrar</Btn></div>
+        {contacts.length===0?<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:16}}>Nenhum contato ainda</div>
+          :contacts.map(c=><div key={c.id} style={{borderBottom:`1px solid ${C.border}`,paddingBottom:12,marginBottom:12}}>
+            <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:4}}><span style={{fontSize:15}}>{TYPE_ICON[c.type]||"○"}</span><span style={{fontSize:12,fontWeight:600,color:C.text}}>{c.type}</span><span style={{fontSize:10,color:C.muted,marginLeft:"auto",fontFamily:"monospace"}}>{fmtDT(c.contactedAt)}</span></div>
+            <div style={{fontSize:13,color:C.muted,paddingLeft:22,lineHeight:1.5}}>{c.summary}</div>
+            <div style={{paddingLeft:22,marginTop:4}}><span style={{fontSize:10,padding:"1px 7px",borderRadius:4,background:{POSITIVO:"#2ED57322",NEUTRO:"#3D5AFE22",SEM_RESPOSTA:"#57657422",NEGATIVO:"#FF475722"}[c.outcome],color:{POSITIVO:C.green,NEUTRO:C.accent,SEM_RESPOSTA:C.cold,NEGATIVO:C.red}[c.outcome]}}>{c.outcome.replace("_"," ")}</span></div>
+          </div>)}
+      </Card>
+      <Card style={{padding:"20px 24px"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}><span style={{fontSize:13,fontWeight:600,color:C.text}}>Follow-ups</span><Btn style={{padding:"5px 12px",fontSize:12}} onClick={onAddFU}>+ Agendar</Btn></div>
+        {followUps.filter(f=>f.leadId===lead.id).length===0?<div style={{color:C.muted,fontSize:13,textAlign:"center",padding:16}}>Nenhum follow-up</div>
+          :followUps.filter(f=>f.leadId===lead.id).map(fu=><div key={fu.id} style={{borderBottom:`1px solid ${C.border}`,paddingBottom:10,marginBottom:10,opacity:fu.done?.4:1}}>
+            <div style={{display:"flex",gap:8,alignItems:"center"}}><span style={{fontSize:12,fontFamily:"monospace",color:fu.done?C.muted:overdue(fu.dueDate)?C.red:C.warm}}>{fu.done?"✓":overdue(fu.dueDate)?"⚠":"◷"} {fmtDT(fu.dueDate)}</span>{!fu.done&&<Btn variant="ghost" style={{padding:"2px 8px",fontSize:10,marginLeft:"auto"}} onClick={()=>onDone(fu.id)}>Feito</Btn>}</div>
+            <div style={{fontSize:13,color:C.muted,marginTop:4}}>{fu.message}</div>
+          </div>)}
+      </Card>
+    </div>
+    {lead.notes&&<Card style={{padding:"16px 24px",marginTop:16}}><div style={{fontSize:11,color:C.muted,letterSpacing:1,textTransform:"uppercase",marginBottom:6}}>Notas</div><div style={{fontSize:14,color:C.text,lineHeight:1.6}}>{lead.notes}</div></Card>}
+  </div>;
+};
+
+// ── App ───────────────────────────────────────────────────
+function App() {
+  const [user,setUser]    = useState(null);
+  const [view,setView]    = useState("dashboard");
+  const [leads,setLeads]  = useState([]);
+  const [fus,setFUs]      = useState([]);
+  const [modal,setModal]  = useState(null);
+  const [selLead,setSel]  = useState(null);
+  const [contacts,setCts] = useState([]);
+  const [loading,setLoad] = useState(true);
+
+  // Verificar sessão existente
+  useEffect(()=>{
+    if(getToken()){
+      api.get("/auth/me").then(u=>{ setUser(u); loadData(); }).catch(()=>{ setToken(null); setLoad(false); });
+    } else { setLoad(false); }
+  },[]);
+
+  const loadData = async () => {
+    setLoad(true);
+    try { const [l,f]=await Promise.all([api.get("/leads"),api.get("/alerts")]); setLeads(l); setFUs(f); }
+    catch(e){ if(e===401){ setToken(null); setUser(null); } }
+    setLoad(false);
+  };
+
+  const handleLogin = async (u) => { setUser(u); await loadData(); };
+
+  const handleLogout = async () => {
+    try { await api.post("/auth/logout",{}); } catch(e){}
+    setToken(null); setUser(null); setLeads([]); setFUs([]); setView("dashboard");
+  };
+
+  const handleSelect = async lead => {
+    setSel(lead); setView("detail");
+    const [c,f]=await Promise.all([api.get(`/leads/${lead.id}/contacts`),api.get(`/leads/${lead.id}/followups`)]);
+    setCts(c); setFUs(prev=>[...prev.filter(x=>x.leadId!==lead.id),...f]);
+  };
+
+  const saveLead = async form => {
+    if(modal?.data){ const u=await api.put(`/leads/${modal.data.id}`,form); setLeads(l=>l.map(x=>x.id===u.id?u:x)); if(selLead?.id===u.id) setSel(u); }
+    else { const c=await api.post("/leads",form); setLeads(l=>[...l,c]); }
+    setModal(null);
+  };
+
+  const deleteLead = async id => {
+    if(!confirm("Remover este lead?")) return;
+    await api.del(`/leads/${id}`); setLeads(l=>l.filter(x=>x.id!==id));
+  };
+
+  const saveContact = async form => {
+    const c=await api.post(`/leads/${selLead.id}/contacts`,form); setCts(p=>[c,...p]);
+    const u=await api.get(`/leads/${selLead.id}`); setLeads(l=>l.map(x=>x.id===u.id?u:x)); setSel(u);
+    setModal(null);
+  };
+
+  const saveFU = async form => { const fu=await api.post(`/leads/${selLead.id}/followups`,form); setFUs(p=>[...p,fu]); setModal(null); };
+
+  const markDone = async id => { await api.patch(`/followups/${id}/done`); setFUs(p=>p.map(f=>f.id===id?{...f,done:true}:f)); };
+
+  if(loading) return <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",flexDirection:"column",gap:16}}>
+    <div style={{width:36,height:36,border:`3px solid ${C.border}`,borderTop:`3px solid ${C.accent}`,borderRadius:"50%",animation:"spin 1s linear infinite"}}/>
+    <div style={{color:C.muted}}>Carregando...</div>
+  </div>;
+
+  if(!user) return <Login onLogin={handleLogin}/>;
+
+  const nav=[{id:"dashboard",label:"Dashboard",icon:"◈"},{id:"leads",label:"Leads",icon:"◉"}];
+  const isAdmin=user.role==="admin";
+
+  return <div style={{minHeight:"100vh",background:C.bg,display:"flex"}}>
+    {/* Sidebar */}
+    <div style={{width:220,flexShrink:0,background:C.surface,borderRight:`1px solid ${C.border}`,display:"flex",flexDirection:"column",padding:"24px 0"}}>
+      <div style={{padding:"0 20px 28px"}}>
+        <div style={{fontFamily:"monospace",fontSize:19,fontWeight:800,letterSpacing:-.5}}>LEAD<span style={{color:C.warm}}>CRM</span></div>
+        <div style={{fontSize:10,color:C.dim,letterSpacing:2,marginTop:2}}>SCORE DE LEADS</div>
+      </div>
+      {nav.map(n=><button key={n.id} onClick={()=>{setView(n.id);setSel(null);}} style={{display:"flex",alignItems:"center",gap:10,background:view===n.id||(view==="detail"&&n.id==="leads")?C.accentSoft:"none",border:"none",borderLeft:`3px solid ${view===n.id||(view==="detail"&&n.id==="leads")?C.accent:"transparent"}`,padding:"11px 20px",width:"100%",cursor:"pointer",color:view===n.id||(view==="detail"&&n.id==="leads")?C.text:C.muted,fontSize:14,fontWeight:500,fontFamily:"inherit",transition:"all .15s"}}>
+        <span style={{fontSize:16}}>{n.icon}</span>{n.label}
+      </button>)}
+      {isAdmin&&<button onClick={()=>setModal({type:"users"})} style={{display:"flex",alignItems:"center",gap:10,background:"none",border:"none",borderLeft:"3px solid transparent",padding:"11px 20px",width:"100%",cursor:"pointer",color:C.muted,fontSize:14,fontWeight:500,fontFamily:"inherit"}}>
+        <span style={{fontSize:16}}>◎</span>Usuários
+      </button>}
+      <div style={{marginTop:"auto",padding:"0 14px"}}>
+        <div style={{background:C.surfaceHigh,borderRadius:10,padding:"12px 14px"}}>
+          <div style={{fontSize:13,color:C.text,fontWeight:600,marginBottom:2}}>{user.name}</div>
+          <div style={{fontSize:11,color:C.muted,marginBottom:10}}>{user.email}</div>
+          {[["Total",leads.length,C.text],["HOT",leads.filter(l=>l.temperature==="HOT").length,C.hot],["Alertas",fus.filter(f=>!f.done&&overdue(f.dueDate)).length,C.red]].map(([k,v,c])=><div key={k} style={{display:"flex",justifyContent:"space-between",marginBottom:4,fontSize:12}}><span style={{color:C.dim}}>{k}</span><span style={{color:c,fontFamily:"monospace"}}>{v}</span></div>)}
+          <button onClick={handleLogout} style={{width:"100%",marginTop:10,background:"none",border:`1px solid ${C.border}`,borderRadius:7,padding:"7px",color:C.muted,fontSize:12,cursor:"pointer",fontFamily:"inherit"}} onMouseEnter={e=>e.target.style.color=C.red} onMouseLeave={e=>e.target.style.color=C.muted}>Sair →</button>
+        </div>
+      </div>
+    </div>
+
+    {/* Main */}
+    <div style={{flex:1,overflowY:"auto"}}>
+      <div style={{maxWidth:1200,margin:"0 auto",padding:"32px"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:28}}>
+          <h1 style={{margin:0,fontSize:22,fontWeight:700,color:C.text}}>{view==="dashboard"?"Dashboard":view==="leads"?"Leads":selLead?.name}</h1>
+          {view==="leads"&&<Btn onClick={()=>setModal({type:"lead"})}>+ Novo Lead</Btn>}
+        </div>
+        {view==="dashboard"&&<Dashboard leads={leads} followUps={fus} onDone={markDone}/>}
+        {view==="leads"&&<LeadsList leads={leads} onAdd={()=>setModal({type:"lead"})} onEdit={l=>setModal({type:"lead",data:l})} onDelete={deleteLead} onSelect={handleSelect}/>}
+        {view==="detail"&&selLead&&<LeadDetail lead={selLead} contacts={contacts} followUps={fus} onAddContact={()=>setModal({type:"contact"})} onAddFU={()=>setModal({type:"fu"})} onDone={markDone} onBack={()=>setView("leads")}/>}
+      </div>
+    </div>
+
+    {modal?.type==="lead"&&<Modal title={modal.data?"Editar Lead":"Novo Lead"} onClose={()=>setModal(null)}><LeadForm initial={modal.data} onSave={saveLead} onClose={()=>setModal(null)}/></Modal>}
+    {modal?.type==="contact"&&<Modal title="Registrar Contato" onClose={()=>setModal(null)}><ContactForm onSave={saveContact} onClose={()=>setModal(null)}/></Modal>}
+    {modal?.type==="fu"&&<Modal title="Agendar Follow-up" onClose={()=>setModal(null)}><FUForm onSave={saveFU} onClose={()=>setModal(null)}/></Modal>}
+    {modal?.type==="users"&&isAdmin&&<UsersPanel onClose={()=>setModal(null)}/>}
+  </div>;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
